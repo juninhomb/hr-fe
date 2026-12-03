@@ -88,6 +88,7 @@ export default function CustomersTab() {
   const [deletingCustomer, setDeletingCustomer] = useState<Record<string, unknown> | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [viewingOrdersOf, setViewingOrdersOf] = useState<Record<string, unknown> | null>(null);
 
   const fetchCustomers = useCallback(async (q = search) => {
     setLoading(true);
@@ -328,12 +329,17 @@ export default function CustomersTab() {
                     </span>
                   </td>
                   <td className="px-6 py-4 text-center">
-                    <div className="flex items-center justify-center space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => setViewingOrdersOf(c)}
+                      title="Ver pedidos"
+                      className="inline-flex items-center justify-center space-x-1 px-2 py-1 rounded-lg hover:bg-zinc-100 transition"
+                    >
                       <ShoppingBag size={13} className="text-zinc-400" />
                       <span className={`text-sm font-black ${Number(c.total_orders) > 0 ? 'text-emerald-600' : 'text-zinc-400'}`}>
                         {Number(c.total_orders ?? 0)}
                       </span>
-                    </div>
+                    </button>
                   </td>
                   <td className="px-6 py-4 text-center">
                     <span className="text-xs text-zinc-400">
@@ -381,6 +387,14 @@ export default function CustomersTab() {
           >
             {customers.filter((c) => String(c.id) === openMenu.id).map((c) => (
               <React.Fragment key={String(c.id)}>
+                <button
+                  type="button"
+                  onClick={() => { setViewingOrdersOf(c); setOpenMenu(null); }}
+                  className="w-full flex items-center space-x-2 px-4 py-2.5 text-sm text-zinc-700 hover:bg-zinc-50 transition text-left"
+                >
+                  <ShoppingBag size={14} />
+                  <span>Ver pedidos</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => { openEditModal(c); setOpenMenu(null); }}
@@ -655,6 +669,14 @@ export default function CustomersTab() {
         </div>
       )}
 
+      {viewingOrdersOf && (
+        <CustomerOrdersModal
+          key={String(viewingOrdersOf.whatsapp_number)}
+          customer={viewingOrdersOf}
+          onClose={() => setViewingOrdersOf(null)}
+        />
+      )}
+
       {deletingCustomer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
           <div className="bg-white rounded-[28px] shadow-2xl w-full max-w-sm mx-4 p-8">
@@ -698,5 +720,159 @@ export default function CustomersTab() {
         </div>
       )}
     </>
+  );
+}
+
+type CustomerOrderItem = { sku?: string | null; quantity?: number | null };
+type CustomerOrder = {
+  id: number;
+  created_at: string;
+  origin?: string | null;
+  status?: string | null;
+  total_amount?: string | number | null;
+  items?: CustomerOrderItem[];
+};
+type CustomerOrdersResponse = {
+  customer: { id: number; full_name: string | null; whatsapp_number: string };
+  summary: { orders_count: number; paid_count: number; total_spent: number; last_order_at: string | null };
+  orders: CustomerOrder[];
+};
+
+/** Cópia do mapa `statusBadge` de SalesTab.tsx — mesmas cores de Vendas. */
+function orderStatusBadge(status: string) {
+  const map: Record<string, string> = {
+    pago: 'bg-emerald-50 text-emerald-700',
+    expedido: 'bg-amber-50 text-amber-800',
+    enviado: 'bg-blue-50 text-blue-700',
+    entregue: 'bg-emerald-50 text-emerald-700',
+    aguardando_pagamento: 'bg-amber-50 text-amber-700',
+    cancelado: 'bg-red-50 text-red-700',
+  };
+  return map[status] || 'bg-zinc-100 text-zinc-700';
+}
+
+const eur = (v: unknown) =>
+  `${Number(v || 0).toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const ptDate = (v: unknown) => (v ? new Date(String(v)).toLocaleDateString('pt-PT') : '—');
+
+function CustomerOrdersModal({
+  customer,
+  onClose,
+}: {
+  customer: Record<string, unknown>;
+  onClose: () => void;
+}) {
+  const wa = String(customer.whatsapp_number || '');
+  const [data, setData] = useState<CustomerOrdersResponse | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get(`/customers/${encodeURIComponent(wa)}/orders`)
+      .then((res) => { if (!cancelled) setData(res.data); })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Erro ao carregar pedidos do cliente:', err);
+        setError(err?.response?.data?.error || 'Não foi possível carregar os pedidos.');
+      });
+    return () => { cancelled = true; };
+  }, [wa]);
+
+  const summary = data?.summary;
+  const orders = data?.orders ?? [];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className="bg-white rounded-[28px] shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-8"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="flex justify-between items-start mb-2 gap-4">
+          <h3 className="text-xl font-bold">
+            Pedidos — {String(customer.full_name || 'Sem nome')}{' '}
+            <span className="text-zinc-400 font-medium">· {wa}</span>
+          </h3>
+          <button type="button" onClick={onClose} className="p-2 hover:bg-zinc-100 rounded-xl transition shrink-0">
+            <X size={20} />
+          </button>
+        </div>
+
+        {summary && (
+          <p className="text-sm text-zinc-500 mb-6">
+            {summary.orders_count} {summary.orders_count === 1 ? 'pedido' : 'pedidos'}
+            {summary.paid_count !== summary.orders_count
+              ? ` (${summary.paid_count} ${summary.paid_count === 1 ? 'pago' : 'pagos'})`
+              : ''}
+            {' · '}{eur(summary.total_spent)} gastos
+            {summary.last_order_at ? ` · último a ${ptDate(summary.last_order_at)}` : ''}
+          </p>
+        )}
+
+        {!data && !error && (
+          <div className="flex items-center justify-center py-16 text-zinc-400 text-sm space-x-2">
+            <RefreshCw size={16} className="animate-spin" />
+            <span>A carregar pedidos...</span>
+          </div>
+        )}
+
+        {error && (
+          <p className="text-red-500 text-sm font-semibold bg-red-50 px-4 py-3 rounded-xl">{error}</p>
+        )}
+
+        {data && orders.length === 0 && (
+          <p className="py-16 text-center text-zinc-400 text-sm">Este cliente ainda não tem pedidos.</p>
+        )}
+
+        {orders.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 border-b border-gray-100">
+                  <th className="px-3 py-3">Nº</th>
+                  <th className="px-3 py-3">Data</th>
+                  <th className="px-3 py-3">Origem</th>
+                  <th className="px-3 py-3">Estado</th>
+                  <th className="px-3 py-3">Itens</th>
+                  <th className="px-3 py-3 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-50">
+                {orders.map((o) => {
+                  const items = Array.isArray(o.items) ? o.items : [];
+                  const qty = items.reduce((acc, it) => acc + Number(it.quantity || 0), 0);
+                  const skus = items.map((it) => `${it.sku || '—'} ×${Number(it.quantity || 0)}`).join('\n');
+                  const status = String(o.status || '');
+                  return (
+                    <tr key={o.id} className="text-sm">
+                      <td className="px-3 py-3 font-bold">#{o.id}</td>
+                      <td className="px-3 py-3 text-zinc-600">{ptDate(o.created_at)}</td>
+                      <td className="px-3 py-3 text-zinc-600">{o.origin || '—'}</td>
+                      <td className="px-3 py-3">
+                        <span className={`px-2 py-1 rounded-lg text-xs font-bold ${orderStatusBadge(status)}`}>
+                          {status ? status.replace(/_/g, ' ') : '—'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-zinc-600">
+                        <span title={skus || undefined} className={skus ? 'cursor-help underline decoration-dotted' : ''}>
+                          {qty} {qty === 1 ? 'item' : 'itens'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold">{eur(o.total_amount)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
