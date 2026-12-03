@@ -409,6 +409,12 @@ function OverviewPanel({
   onChangeView, toast,
 }: { onChangeView: (v: View) => void; toast: (t: 'success' | 'error', m: string) => void }) {
   const [history, setHistory] = useState<Order[]>([]);
+  /** Todos os pedidos do mês selecionado (pedidos ao servidor; `history` só tem os 200 mais recentes). */
+  const [monthHistory, setMonthHistory] = useState<Order[]>([]);
+  const [monthLoading, setMonthLoading] = useState(true);
+  const PAGE_SIZE = 80;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const monthRequestRef = React.useRef(0);
   const [pending, setPending] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionId, setActionId] = useState<number | null>(null);
@@ -423,8 +429,25 @@ function OverviewPanel({
   const [ship2uBusyOrderId, setShip2uBusyOrderId] = useState<number | null>(null);
   const [detailsId, setDetailsId] = useState<number | null>(null);
 
+  const fetchMonth = async (ym: string) => {
+    const requestId = ++monthRequestRef.current;
+    setMonthLoading(true);
+    try {
+      const res = await api.get('/history', { params: { month: ym } });
+      if (requestId !== monthRequestRef.current) return; // resposta de um mês entretanto trocado
+      setMonthHistory(Array.isArray(res.data) ? res.data : []);
+    } catch (err: any) {
+      if (requestId !== monthRequestRef.current) return;
+      setMonthHistory([]);
+      toast('error', err?.response?.data?.error || 'Erro ao carregar vendas do mês');
+    } finally {
+      if (requestId === monthRequestRef.current) setMonthLoading(false);
+    }
+  };
+
   const fetchAll = async () => {
     setLoading(true);
+    fetchMonth(selectedMonth);
     try {
       const [h, p] = await Promise.all([api.get('/history'), api.get('/pending')]);
       setHistory(Array.isArray(h.data) ? h.data : []);
@@ -455,6 +478,13 @@ function OverviewPanel({
   };
 
   useEffect(() => { fetchAll(); }, []);
+
+  // Trocar de mês: pedir ao servidor os pedidos desse mês (o carregamento inicial já vem de fetchAll).
+  const monthEffectMountedRef = React.useRef(false);
+  useEffect(() => {
+    if (!monthEffectMountedRef.current) { monthEffectMountedRef.current = true; return; }
+    fetchMonth(selectedMonth);
+  }, [selectedMonth]);
 
   const handlePickupReady = async (o: Order) => {
     if (actionId) return;
@@ -627,14 +657,11 @@ function OverviewPanel({
     }
   };
 
-  const filteredHistory = useMemo(() => {
-    if (!selectedMonth) return history;
-    const [year, month] = selectedMonth.split('-').map(Number);
-    return history.filter(o => {
-      const d = new Date(o.created_at);
-      return d.getFullYear() === year && d.getMonth() + 1 === month;
-    });
-  }, [history, selectedMonth]);
+  // O servidor já devolve só os pedidos do mês selecionado (fuso de Lisboa).
+  const filteredHistory = useMemo(
+    () => (selectedMonth ? monthHistory : history),
+    [history, monthHistory, selectedMonth],
+  );
 
   /** Lista visível na tabela — aplica filtros sobre `filteredHistory` (mês). */
   const displayedHistory = useMemo(() => {
@@ -656,6 +683,9 @@ function OverviewPanel({
       return true;
     });
   }, [filteredHistory, filterOrigin, filterPayment, filterStatus, filterItems, search]);
+
+  // Nova lista (mês ou filtros diferentes): voltar à primeira página.
+  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [selectedMonth, filterOrigin, filterPayment, filterStatus, filterItems, search]);
 
   /** Métodos de pagamento que existem nos pedidos do mês (popular dropdown dinamicamente). */
   const overviewPaymentOptions = useMemo(() => {
@@ -864,8 +894,8 @@ function OverviewPanel({
           </span>
         </div>
         <OrdersTable
-          orders={displayedHistory.slice(0, 80)}
-          loading={loading}
+          orders={displayedHistory.slice(0, visibleCount)}
+          loading={loading || monthLoading}
           actionId={actionId}
           ship2uBusyOrderId={ship2uBusyOrderId}
           onConfirm={handleConfirm}
@@ -877,6 +907,17 @@ function OverviewPanel({
           onDelete={handleDelete}
           onView={(o) => setDetailsId(o.id)}
         />
+        {displayedHistory.length > visibleCount && (
+          <div className="p-4 border-t border-gray-50 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
+              className="text-sm font-semibold text-zinc-700 bg-zinc-50 border border-gray-100 px-5 py-2 rounded-xl hover:bg-zinc-100"
+            >
+              Mostrar mais ({displayedHistory.length - visibleCount} restantes)
+            </button>
+          </div>
+        )}
       </div>
 
       {detailsId !== null && (
